@@ -1,5 +1,6 @@
 import os
 from os.path import isdir
+from google.genai import types
 
 
 def write_file(working_directory, file_path, content):
@@ -29,3 +30,27 @@ def write_file(working_directory, file_path, content):
 
     except Exception as e:
         return f"Error: {e}"
+
+
+schema_write_file = types.FunctionDeclaration(
+    name="write_file",
+    description="Writes or overwrites a file with the provided content.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        required=["working_directory", "file_path", "content"],
+        properties={
+            "working_directory": types.Schema(
+                type=types.Type.STRING,
+                description="The root directory where the project is located.",
+            ),
+            "file_path": types.Schema(
+                type=types.Type.STRING,
+                description="The relative path to the file to be written, starting from the working directory.",
+            ),
+            "content": types.Schema(
+                type=types.Type.STRING,
+                description="The full text content to be saved to the file. This will replace the entire contents of the file.",
+            ),
+        },
+    ),
+)
