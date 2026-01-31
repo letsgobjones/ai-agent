@@ -4,6 +4,8 @@ import os
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from prompts import system_prompt
+from call_function import available_functions
 
 
 def main():
@@ -42,6 +44,9 @@ def generate_content(client, messages, verbose):
     response = client.models.generate_content(
         model="gemini-3-flash-preview",
         contents=messages,
+        config=types.GenerateContentConfig(
+            tools=[available_functions], system_instruction=system_prompt
+        ),
     )
 
     if not response.usage_metadata:
@@ -52,8 +57,17 @@ def generate_content(client, messages, verbose):
         print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
         print(f"Total tokens: {response.usage_metadata.total_token_count}")
 
-    print("Response:")
-    print(response.text)
+    # STEP A: Check for function calls first
+    # Check for text
+    if not response.function_calls:
+        print("Response")
+        print(response.text)
+        return
+
+    # STEP B: If we reached this point, it means there IS a function call.
+    # Check for "Work Orders" (Function Calls)
+    for function_call in response.function_calls:
+        print(f"Calling function: {function_call.name}({function_call.args})")
 
 
 if __name__ == "__main__":
