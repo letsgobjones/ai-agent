@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from prompts import system_prompt
-from call_function import available_functions
+from call_function import available_functions, call_function
 
 
 def main():
@@ -64,10 +64,33 @@ def generate_content(client, messages, verbose):
         print(response.text)
         return
 
-    # STEP B: If we reached this point, it means there IS a function call.
-    # Check for "Work Orders" (Function Calls)
+    # This list will store the validated results to send back to Gemini later
+    function_responses = []
+
+    # Iterate through each "Work Order" sent by Gemini
     for function_call in response.function_calls:
-        print(f"Calling function: {function_call.name}({function_call.args})")
+        # 1. Actually CALL the function using your dispatcher
+        function_call_result = call_function(function_call, verbose=verbose)
+
+        # 2. VALIDATION: Check the .parts list
+        if not function_call_result.parts:
+            raise Exception("Function call returned a Content object with no parts.")
+
+        # 3. VALIDATION: Check the FunctionResponse object
+        first_part = function_call_result.parts[0]
+        if first_part.function_response is None:
+            raise Exception("The response part does not contain a function_response.")
+
+        # 4. VALIDATION: Check the actual response data field
+        if first_part.function_response.response is None:
+            raise Exception("The function_response does not contain a response field.")
+
+        # 5. Success! Add the validated part to our list
+        function_responses.append(first_part)
+
+        # 6. Verbose logging: Print the actual data inside the response
+        if verbose:
+            print(f"-> {function_call_result.parts[0].function_response.response}")
 
 
 if __name__ == "__main__":
