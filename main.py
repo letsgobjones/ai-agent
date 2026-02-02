@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 
 from dotenv import load_dotenv
 from google import genai
@@ -41,56 +42,75 @@ def main():
 
 
 def generate_content(client, messages, verbose):
-    response = client.models.generate_content(
-        model="gemini-flash-lite-latest",
-        contents=messages,
-        config=types.GenerateContentConfig(
-            tools=[available_functions], system_instruction=system_prompt
-        ),
+    # The Safety Loop (limit to 20 interatons)
+    for i in range(20):
+        # Call the AI with the current message history
+        response = client.models.generate_content(
+            model="gemini-flash-lite-latest",
+            contents=messages,
+            config=types.GenerateContentConfig(
+                tools=[available_functions], system_instruction=system_prompt
+            ),
+        )
+
+        # Add the model's response to the converstation history
+        # This is CRITICAL so the model remembers its own function calls.
+        if response.candidates:
+            messages.append(response.candidates[0].content)
+
+        # EXIT CONDITION: If there are no function calls,
+        # the model has provided its fnal answer to the user.
+        if not response.function_calls:
+            print("\nResponse")
+            print(response.text)
+            return  # Exxit the loop and function early
+
+        #  If we reach here, the model wants to call one or more functions.
+        # We gather all the results in this list.
+        function_responses = []
+
+        # Iterate through each "Work Order" sent by Gemini
+        for function_call in response.function_calls:
+            # 1. Actually CALL the function using your dispatcher
+            function_call_result = call_function(function_call, verbose=verbose)
+
+            # 2. VALIDATION: Check the .parts list
+            # Ensure the dispatcher returned the expected structure.
+            if not function_call_result.parts:
+                raise Exception(
+                    "Function call returned a Content object with no parts."
+                )
+
+            # 3. VALIDATION: Check the FunctionResponse object
+            first_part = function_call_result.parts[0]
+            if first_part.function_response is None:
+                raise Exception(
+                    "The response part does not contain a function_response."
+                )
+
+            # 4. VALIDATION: Check the actual response data field
+            if first_part.function_response.response is None:
+                raise Exception(
+                    "The function_response does not contain a response field."
+                )
+
+            # 5. Success! Add the validated part to our list
+            # Add this specific function's result to our temporary list
+            function_responses.append(first_part)
+
+            # 6. Verbose logging: Print the actual data inside the response
+            if verbose:
+                print(f"-> {function_call_result.parts[0].function_response.response}")
+
+        # 5. FEEDBACK LOOP: Send the tool results back to the model.
+        # We wrap the list of results in a Content object with role='user'.
+        messages.append(types.Content(role="user", parts=function_responses))
+
+    # 6. FAILSAFE: If the loop finishes all 20 iterations without 'return'
+    print(
+        "Error: The agent reached the maximum number of iterations (20) without finishing."
     )
-
-    if not response.usage_metadata:
-        raise RuntimeError("Usage metadate not avalable.")
-
-    if verbose:
-        print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
-        print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
-        print(f"Total tokens: {response.usage_metadata.total_token_count}")
-
-    # STEP A: Check for function calls first
-    # Check for text
-    if not response.function_calls:
-        print("Response")
-        print(response.text)
-        return
-
-    # This list will store the validated results to send back to Gemini later
-    function_responses = []
-
-    # Iterate through each "Work Order" sent by Gemini
-    for function_call in response.function_calls:
-        # 1. Actually CALL the function using your dispatcher
-        function_call_result = call_function(function_call, verbose=verbose)
-
-        # 2. VALIDATION: Check the .parts list
-        if not function_call_result.parts:
-            raise Exception("Function call returned a Content object with no parts.")
-
-        # 3. VALIDATION: Check the FunctionResponse object
-        first_part = function_call_result.parts[0]
-        if first_part.function_response is None:
-            raise Exception("The response part does not contain a function_response.")
-
-        # 4. VALIDATION: Check the actual response data field
-        if first_part.function_response.response is None:
-            raise Exception("The function_response does not contain a response field.")
-
-        # 5. Success! Add the validated part to our list
-        function_responses.append(first_part)
-
-        # 6. Verbose logging: Print the actual data inside the response
-        if verbose:
-            print(f"-> {function_call_result.parts[0].function_response.response}")
+    sys.exit(1)
 
 
 if __name__ == "__main__":
