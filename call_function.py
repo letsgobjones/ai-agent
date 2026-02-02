@@ -1,3 +1,4 @@
+from config import WORKING_DIR
 from google.genai import types
 from functions.get_files_info import schema_get_files_info, get_files_info
 from functions.get_file_content import schema_get_file_content, get_file_content
@@ -45,7 +46,7 @@ def call_function(function_call, verbose=False):
     #  Inject your local path
     # This 'working_directory' key must match the parameter name
     # in your actual Python functions
-    args["working_directory"] = "./calculator"
+    args["working_directory"] = WORKING_DIR
     try:
         # Run the actual function
         function_result = function_map[function_name](**args)
