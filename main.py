@@ -7,9 +7,12 @@ from google import genai
 from google.genai import types
 from prompts import system_prompt
 from call_function import available_functions, call_function
+from config import MAX_ITERATIONS
 
 
 def main():
+    # 1. Setup CLI Arguments
+
     # Creates the "manager" that understands command-line flags.
     parser = argparse.ArgumentParser(description="Chatbot")
 
@@ -22,95 +25,118 @@ def main():
     # This actually reads the terminal input and stores it in the 'args' object.
     args = parser.parse_args()
 
+    # 2. Load Enviroment and API Key
     load_dotenv()
-
     api_key = os.environ.get("GEMINI_API_KEY")
-
     if api_key is None:
         raise RuntimeError(
             "GEMINI_API_KEY not found. Please ensure it is set in your .env file"
         )
     print("API Key successfully loaded!")
 
+    # 3. Initilize CLient and Message History
     client = genai.Client(api_key=api_key)
-
+    # This list maintains the "state" of the conversation
     messages = [types.Content(role="user", parts=[types.Part(text=args.user_prompt)])]
 
     if args.verbose:
         print(f"User prompt: {args.user_prompt}\n")
-    generate_content(client, messages, args.verbose)
+
+    # 4. THE AGENT LOOP
+    # We use a loop in main to orchestrate the "turns" of the converstation
+    for _ in range(MAX_ITERATIONS):
+        try:
+            # generate_content handles one "turn" of thinking and tool usage
+            final_response_text = generate_content(client, messages, args.verbose)
+
+            # IF the function returns text, it means the agent is finished
+            if final_response_text:
+                print("\nFinal Response:")
+                print(final_response_text)
+                return
+
+        except Exception as e:
+            print(f"\n[CRITICAL ERROR]: {e}")
+            sys.exit(1)
+    # 5. FAILSAFE
+    print(
+        f"\nError: Maximum iterations ({MAX_ITERATIONS}) reached without a final answer."
+    )
+    sys.exit(1)
 
 
 def generate_content(client, messages, verbose):
-    # The Safety Loop (limit to 20 interatons)
-    for i in range(20):
-        # Call the AI with the current message history
-        response = client.models.generate_content(
-            model="gemini-flash-lite-latest",
-            contents=messages,
-            config=types.GenerateContentConfig(
-                tools=[available_functions], system_instruction=system_prompt
-            ),
-        )
+    """
+    Handles a single turn of reasoning:
+    1. Sends history to Gemini.
+    2. Records the Model's thoughts/calls.
+    3. Executes tools if requested.
+    4. Returns the final text if the agent is done.
+    """
 
-        # Add the model's response to the converstation history
-        # This is CRITICAL so the model remembers its own function calls.
-        if response.candidates:
-            messages.append(response.candidates[0].content)
-
-        # EXIT CONDITION: If there are no function calls,
-        # the model has provided its fnal answer to the user.
-        if not response.function_calls:
-            print("\nResponse")
-            print(response.text)
-            return  # Exxit the loop and function early
-
-        #  If we reach here, the model wants to call one or more functions.
-        # We gather all the results in this list.
-        function_responses = []
-
-        # Iterate through each "Work Order" sent by Gemini
-        for function_call in response.function_calls:
-            # 1. Actually CALL the function using your dispatcher
-            function_call_result = call_function(function_call, verbose=verbose)
-
-            # 2. VALIDATION: Check the .parts list
-            # Ensure the dispatcher returned the expected structure.
-            if not function_call_result.parts:
-                raise Exception(
-                    "Function call returned a Content object with no parts."
-                )
-
-            # 3. VALIDATION: Check the FunctionResponse object
-            first_part = function_call_result.parts[0]
-            if first_part.function_response is None:
-                raise Exception(
-                    "The response part does not contain a function_response."
-                )
-
-            # 4. VALIDATION: Check the actual response data field
-            if first_part.function_response.response is None:
-                raise Exception(
-                    "The function_response does not contain a response field."
-                )
-
-            # 5. Success! Add the validated part to our list
-            # Add this specific function's result to our temporary list
-            function_responses.append(first_part)
-
-            # 6. Verbose logging: Print the actual data inside the response
-            if verbose:
-                print(f"-> {function_call_result.parts[0].function_response.response}")
-
-        # 5. FEEDBACK LOOP: Send the tool results back to the model.
-        # We wrap the list of results in a Content object with role='user'.
-        messages.append(types.Content(role="user", parts=function_responses))
-
-    # 6. FAILSAFE: If the loop finishes all 20 iterations without 'return'
-    print(
-        "Error: The agent reached the maximum number of iterations (20) without finishing."
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=messages,
+        config=types.GenerateContentConfig(
+            tools=[available_functions], system_instruction=system_prompt
+        ),
     )
-    sys.exit(1)
+    # Ensure metadata exists for tracking
+    if not response.usage_metadata:
+        raise RuntimeError("API response is missing usage metadata")
+
+    if verbose:
+        print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
+        print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
+
+    # A. RECORD HISTORY: Add all model candidates to history
+    if response.candidates:
+        for candidate in response.candidates:
+            if candidate.content:
+                messages.append(candidate.content)
+
+    # B. BASE CASE: if no tools were called, the agent has a final answer
+    if not response.function_calls:
+        return response.text
+
+    # C. TOOL EXECUTION: Handle "Work Orders"
+    function_responses = []
+
+    for function_call in response.function_calls:
+        # Run the tool via your dispatcher
+        result = call_function(function_call, verbose=verbose)
+
+        # Drill down and validate the nested data structure
+
+        # Check Parts
+        if not result.parts:
+            raise RuntimeError(
+                f"Tool {function_call.name}: Dispatcher returned no parts."
+            )
+
+        # Check Structure
+        first_part = result.parts[0]
+        if first_part.function_response is None:
+            raise RuntimeError(
+                f"Tool {function_call.name}: Part missing function_response."
+            )
+
+        # Check data
+        if first_part.function_response.response is None:
+            raise RuntimeError(f"Tool {function_call.name}: Function returned None.")
+
+        # Sucess
+        function_responses.append(first_part)
+
+        if verbose:
+            print(f" -> Result: {first_part.function_response.response}")
+
+    # D. FEEDBACK: Append the tool result to messages for the new turn
+    # role="user" is used here to represent external observations
+    messages.append(types.Content(role="user", parts=function_responses))
+
+    # Return None to signal main() that we need another iterations
+    return None
 
 
 if __name__ == "__main__":
